@@ -1,9 +1,7 @@
-using OpenTK.Windowing.GraphicsLibraryFramework;
-
 namespace Egc;
 
 /// <summary>
-/// NOU: ceasul aplicației (secțiunea 2). Primește la fiecare cadru timpul REAL scurs
+/// Ceasul aplicației (laboratorul 6, secțiunea 2). Primește la fiecare cadru timpul REAL scurs
 /// (args.Time din OnUpdateFrame) și calculează timpul de JOC (DeltaTime, TotalTime),
 /// pe care îl folosesc animațiile: poate fi pus pe pauză, încetinit sau accelerat.
 /// </summary>
@@ -33,11 +31,12 @@ public sealed class Clock
     public void Tick(double realSeconds)
     {
         RealDeltaTime = (float)realSeconds;
-        // TODO 6.1: timpul de joc
+
+        // Timpul de joc (laboratorul 6, TODO 6.1):
         //   1. limitați pasul real la MaxDelta (Math.Min / MathF.Min);
         //   2. în pauză pasul de joc este 0, altfel este pasul limitat înmulțit cu TimeScale.
-        float clamped = MathF.Min(RealDeltaTime, MaxDelta);
-        DeltaTime = Paused ? 0.0f : clamped * TimeScale;   // provizoriu: timpul de joc = timpul real
+        float limited = MathF.Min(RealDeltaTime, MaxDelta);
+        DeltaTime = Paused ? 0.0f : limited * TimeScale;
 
         TotalTime += DeltaTime;
     }
