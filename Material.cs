@@ -9,7 +9,8 @@ namespace Egc;
 public sealed class Material
 {
     public string Name { get; }
-    public Shader Shader { get; }
+    /// <summary>Programul shader. NOU (laboratorul 8): se poate schimba în timpul rulării (tasta M: Gouraud / Phong).</summary>
+    public Shader Shader { get; set; }
     public UniformSet Uniforms { get; } = new();
 
     /// <summary>Uniformele reglabile de la tastatură, în ordinea în care au fost adăugate.</summary>

@@ -1,3 +1,4 @@
+using Egc.Teme;
 using OpenTK.Graphics.OpenGL4;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
@@ -7,17 +8,17 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 namespace Egc;
 
 /// <summary>
-/// Fereastra aplicației și bucla principală (structura din laboratorul 6). NOU în laboratorul 7:
-///   - ShaderLibrary: toate programele shader, reîncărcate la salvarea fișierelor sau cu tasta R;
-///   - uniformele CADRULUI (uView, uProjection, uTime, uShowUV, uResolution), trimise fiecărui program;
-///   - ParamPanel: reglarea uniformelor materialelor cu săgețile;
-///   - fundalul ferestrei, desenat de un fragment shader (background.frag), în locul lui GL.ClearColor.
+/// Fereastra aplicației și bucla principală (structura din laboratoarele 6-7). NOU în laboratorul 8:
+///   - camera orbitală (mouse: clic stânga ținut = rotire, rotița = apropiere, Home = poziția inițială);
+///   - uniformele cadrului conțin și lumina scenei (uLightPos, uLightColor, uAttenuation),
+///     poziția camerei (uViewPos) și alegerea Phong / Blinn-Phong (uBlinn);
+///   - tasta V afișează normalele, K oprește / pornește rotirea luminii.
 /// </summary>
 public class Game : GameWindow
 {
     private readonly Clock _clock = new();
     private readonly Input _input = new();
-    private readonly FixedCamera _camera = new();
+    private readonly OrbitCamera _camera = new();
     private readonly ShaderLibrary _shaders = new();
     private readonly ParamPanel _panel = new();
     private readonly UniformSet _frame = new();   // uniformele comune ale cadrului
@@ -31,7 +32,9 @@ public class Game : GameWindow
     private Shader _background = null!;
 
     private bool _wireframe;
-    private bool _showUV;
+    private bool _showNormals;
+    private bool _blinn;          // P6*: Blinn-Phong în loc de Phong
+    private bool _attenuation;    // P6*: lumina slăbește cu distanța
 
     private readonly string _baseTitle;
     private double _titleTimer, _fpsTimer;
@@ -71,12 +74,11 @@ public class Game : GameWindow
         BindCommonActions();
 
         _scenes.Add(new LabScene());
-        // TEMA: adăugați aici scena (sau scenele) temei; Tab trece de la o scenă la alta.
-        _scenes.Add(new Planeta());
+        _scenes.Add(new NightScene());
 
         foreach (Scene scene in _scenes)
         {
-            scene.Init(_input, _shaders);
+            scene.Init(_input, _shaders, _camera);
         }
         ActivateScene(0);
         PrintHelp();
@@ -95,20 +97,28 @@ public class Game : GameWindow
         _input.Bind(Actions.VSync, Keys.L);
         _input.Bind(Actions.NextScene, Keys.Tab);
 
-        // NOU: shaderele și uniformele.
+        // Laboratorul 7: shaderele și uniformele.
         _input.Bind(Actions.ReloadShaders, Keys.R);
-        _input.Bind(Actions.ShowUV, Keys.U);
         _input.Bind(Actions.ParamNext, Keys.Down);
         _input.Bind(Actions.ParamPrevious, Keys.Up);
         _input.Bind(Actions.ParamIncrease, Keys.Right);
         _input.Bind(Actions.ParamDecrease, Keys.Left);
         _input.Bind(Actions.ParamReset, Keys.Backspace);
         _input.Bind(Actions.Fine, Keys.LeftShift, Keys.RightShift);
+
+        // NOU (laboratorul 8): camera, lumina, normalele.
+        _input.Bind(Actions.CameraRotate, MouseButton.Left);
+        _input.Bind(Actions.CameraReset, Keys.Home);
+        _input.Bind(Actions.ShowNormals, Keys.V);
+        _input.Bind(Actions.LightOrbit, Keys.K);
+        _input.Bind(Actions.Blinn, Keys.B);
+        _input.Bind(Actions.Attenuation, Keys.G);
     }
 
     private static readonly string[] CommonActions =
     {
-        Actions.ReloadShaders, Actions.ShowUV,
+        Actions.CameraRotate, Actions.CameraReset, Actions.ShowNormals, Actions.LightOrbit, Actions.Blinn, Actions.Attenuation,
+        Actions.ReloadShaders,
         Actions.ParamPrevious, Actions.ParamNext, Actions.ParamDecrease, Actions.ParamIncrease, Actions.Fine, Actions.ParamReset,
         Actions.Pause, Actions.Slower, Actions.Faster, Actions.NormalSpeed,
         Actions.NextScene, Actions.Wireframe, Actions.VSync, Actions.Info, Actions.Help, Actions.Quit,
@@ -117,9 +127,9 @@ public class Game : GameWindow
     private void ActivateScene(int index)
     {
         _current = index;
-        _camera.Position = ActiveScene.CameraPosition;
-        _camera.Target = ActiveScene.CameraTarget;
+        _camera.LookFrom(ActiveScene.CameraPosition, ActiveScene.CameraTarget);
         _panel.SetParams(ActiveScene.Params);
+        ActiveScene.ShowNormals = _showNormals;
         ConsolePanel.PrintMessage($"scena: {ActiveScene.Name}");
         _titleTimer = 1.0;
     }
@@ -148,6 +158,7 @@ public class Game : GameWindow
         // Shaderele salvate între timp se reîncarcă singure (timp real: și în pauză).
         _shaders.Update(_clock.RealDeltaTime);
         _panel.Update(_input, _clock.RealDeltaTime);
+        _camera.Update(_input.MouseDelta, _input.IsDown(Actions.CameraRotate), _input.Wheel);
 
         ActiveScene.Update(_clock.DeltaTime, _input);
         UpdateTitle(_clock.RealDeltaTime);
@@ -168,10 +179,27 @@ public class Game : GameWindow
         if (_input.WasPressed(Actions.NormalSpeed)) _clock.ResetScale();
 
         if (_input.WasPressed(Actions.ReloadShaders)) _shaders.ReloadAll();
-        if (_input.WasPressed(Actions.ShowUV))
+
+        if (_input.WasPressed(Actions.CameraReset)) _camera.Reset();
+        if (_input.WasPressed(Actions.ShowNormals))
         {
-            _showUV = !_showUV;
-            ConsolePanel.PrintMessage($"uShowUV = {_showUV}");
+            _showNormals = !_showNormals;
+            ActiveScene.ShowNormals = _showNormals;
+        }
+        if (_input.WasPressed(Actions.LightOrbit))
+        {
+            ActiveScene.Light.Orbiting = !ActiveScene.Light.Orbiting;
+            ConsolePanel.PrintMessage($"rotirea luminii: {(ActiveScene.Light.Orbiting ? "pornită" : "oprită")}");
+        }
+        if (_input.WasPressed(Actions.Blinn))
+        {
+            _blinn = !_blinn;
+            ConsolePanel.PrintMessage($"uBlinn = {_blinn}: {(_blinn ? "Blinn-Phong" : "Phong")}");
+        }
+        if (_input.WasPressed(Actions.Attenuation))
+        {
+            _attenuation = !_attenuation;
+            ConsolePanel.PrintMessage($"atenuarea cu distanța: {(_attenuation ? "pornită" : "oprită")}");
         }
 
         if (_input.WasPressed(Actions.Wireframe)) _wireframe = !_wireframe;
@@ -195,8 +223,11 @@ public class Game : GameWindow
         _frame.Set("uView", _camera.ViewMatrix);
         _frame.Set("uProjection", _camera.ProjectionMatrix);
         _frame.Set("uTime", (float)_clock.TotalTime);           // timpul de JOC: se oprește în pauză
-        _frame.Set("uShowUV", _showUV);
         _frame.Set("uResolution", new Vector2(ClientSize.X, ClientSize.Y));
+        _frame.Set("uViewPos", _camera.Position);               // NOU: poziția privitorului (lumina speculară)
+        _frame.Set("uBlinn", _blinn);
+        ActiveScene.SetFrameUniforms(_frame);                   // NOU: lumina (sau luminile) scenei
+        if (!_attenuation) _frame.Set("uAttenuation", new Vector3(1.0f, 0.0f, 0.0f));
 
         GL.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
 
@@ -264,6 +295,8 @@ public class Game : GameWindow
             $"Timp de joc    : {_clock.TotalTime:F2} s   scara: × {_clock.TimeScale:0.###}   pauză: {(_clock.Paused ? "da" : "nu")}",
             $"Cadre/secundă  : {_lastFrames}   VSync: {(VSync == VSyncMode.On ? "pornit" : "oprit")}",
             $"Shadere        : {_shaders.All.Count()} programe, din {_shaders.Folder}",
+            $"Camera         : poziția ({_camera.Position.X:0.0}, {_camera.Position.Y:0.0}, {_camera.Position.Z:0.0}), distanța {_camera.Distance:0.0}",
+            $"Iluminare      : {(_blinn ? "Blinn-Phong" : "Phong")}, atenuare {(_attenuation ? "pornită" : "oprită")}",
         };
         lines.AddRange(ActiveScene.Describe());
         foreach (Material m in ActiveScene.Materials)

@@ -167,13 +167,20 @@ public static class Actions
     public const string VSync = "VSync pornit / oprit";
     public const string NextScene = "scena următoare";
 
-    // NOU (laboratorul 7): shaderele și uniformele.
+    // Laboratorul 7: shaderele și uniformele.
     public const string ReloadShaders = "reîncarcă shaderele";
-    public const string ShowUV = "afișează coordonatele UV";
     public const string ParamNext = "parametrul următor";
     public const string ParamPrevious = "parametrul anterior";
     public const string ParamIncrease = "parametrul: valoare mai mare";
     public const string ParamDecrease = "parametrul: valoare mai mică";
     public const string ParamReset = "parametrul: valoarea implicită";
     public const string Fine = "reglaj fin (ținută)";
+
+    // NOU (laboratorul 8): camera orbitală, lumina, normalele.
+    public const string CameraRotate = "rotește camera (ținut + mișcare)";
+    public const string CameraReset = "camera: poziția inițială";
+    public const string ShowNormals = "afișează normalele";
+    public const string LightOrbit = "lumina: rotire pornită / oprită";
+    public const string Blinn = "Phong / Blinn-Phong (P6*)";
+    public const string Attenuation = "atenuarea cu distanța (P6*)";
 }

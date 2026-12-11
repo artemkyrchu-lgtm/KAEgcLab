@@ -38,6 +38,8 @@ public sealed class Shader : IDisposable
     private static readonly HashSet<string> Optional = new()
     {
         "uModel", "uView", "uProjection", "uTint", "uTime", "uShowUV", "uResolution",
+        // NOU (laboratorul 8): matricea normalelor și uniformele luminii (secțiunea 5).
+        "uNormalMatrix", "uLightPos", "uLightColor", "uViewPos", "uBlinn", "uAttenuation", "uNormalLength",
     };
 
     // Data ultimei modificări a fișierelor, la ultima încercare de compilare.
@@ -70,21 +72,20 @@ public sealed class Shader : IDisposable
     /// </summary>
     public bool Reload()
     {
-        // TODO 7.1: reîncărcarea programului (secțiunea 2.3)
-        //   1. construiți un program NOU din fișiere: if (!TryBuild(out int newHandle)) return false;
-        //      (la eroare, TryBuild a afișat deja mesajul, iar programul vechi rămâne activ);
-        //   2. ștergeți programul vechi (GL.DeleteProgram(Handle)), apoi Handle = newHandle; IsFallback = false;
-        //   3. locațiile uniformelor aparțin programului vechi: goliți _uniformLocations, _missing și _reported;
-        //   4. return true.
-        if (!TryBuild(out int newHandle)) return false;
-
+        // [REZOLVAT] TODO 7.1: reîncărcarea programului
+        //   1. construim un program NOU din fișiere (TryBuild); la eroare ne oprim: cel vechi rămâne activ;
+        if (!TryBuild(out int newHandle))
+        {
+            return false;
+        }
+        //   2. ștergem programul vechi și îl folosim pe cel nou;
         GL.DeleteProgram(Handle);
         Handle = newHandle;
         IsFallback = false;
+        //   3. locațiile uniformelor aparțin programului vechi: le uităm, se vor cere din nou.
         _uniformLocations.Clear();
         _missing.Clear();
         _reported.Clear();
-
         return true;
     }
 
@@ -105,6 +106,9 @@ public sealed class Shader : IDisposable
     // Tipul din C# trebuie să corespundă tipului din GLSL (tabelul din secțiunea 3.2).
 
     public void SetMatrix4(string name, Matrix4 value) => GL.UniformMatrix4(GetLocation(name), false, ref value);
+
+    /// <summary>NOU (laboratorul 8): uniform mat3 (matricea normalelor).</summary>
+    public void SetMatrix3(string name, Matrix3 value) => GL.UniformMatrix3(GetLocation(name), false, ref value);
 
     /// <summary>NOU (laboratorul 7): uniform vec2.</summary>
     public void SetVector2(string name, Vector2 value) => GL.Uniform2(GetLocation(name), value.X, value.Y);
