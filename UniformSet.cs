@@ -3,11 +3,12 @@ using OpenTK.Mathematics;
 namespace Egc;
 
 /// <summary>
-/// NOU: un set de valori uniforme, cu nume (secțiunea 3). Valorile se rețin în C# (Set) și se trimit
+/// Un set de valori uniforme, cu nume (secțiunea 3). Valorile se rețin în C# (Set) și se trimit
 /// programului shader activ cu Apply, înainte de desenare. O uniformă își păstrează valoarea în program
 /// până la următorul GL.Uniform*, dar fiecare PROGRAM are uniformele lui: când schimbăm programul,
 /// trebuie să-i trimitem din nou valorile.
-/// Tipurile acceptate corespund tipurilor GLSL: float, int, bool, vec2, vec3, vec4 (Color4), mat4.
+/// Tipurile acceptate corespund tipurilor GLSL: float, int, bool, vec2, vec3, vec4 (Color4), mat3, mat4.
+/// Clasa este completă (laboratorul 7); NOU în laboratorul 8: tipul mat3 (Matrix3).
 /// </summary>
 public sealed class UniformSet
 {
@@ -23,6 +24,7 @@ public sealed class UniformSet
     public void Set(string name, Vector3 value) => _values[name] = value;
     public void Set(string name, Color4 value) => _values[name] = value;
     public void Set(string name, Matrix4 value) => _values[name] = value;
+    public void Set(string name, Matrix3 value) => _values[name] = value;
 
     /// <summary>Valoarea reținută pentru <paramref name="name"/> (default dacă lipsește sau are alt tip).</summary>
     public T Get<T>(string name) => _values.TryGetValue(name, out object? v) && v is T t ? t : default!;
@@ -51,22 +53,23 @@ public sealed class UniformSet
                 case Matrix4 m:
                     shader.SetMatrix4(name, m);
                     break;
-                // TODO 7.2: tratați și tipurile Vector2 (SetVector2), Vector3 (SetVector3)
-                //           și bool (SetInt, cu 1 pentru true și 0 pentru false), după modelul de mai sus.
+                case Matrix3 m3:
+                    shader.SetMatrix3(name, m3);
+                    break;
+                // tipurile vec2, vec3 și bool (TODO 7.2 din laboratorul 7)
                 case Vector2 v2:
                     shader.SetVector2(name, v2);
                     break;
                 case Vector3 v3:
                     shader.SetVector3(name, v3);
                     break;
-                case bool a:
-                    if(a) shader.SetInt(name, 1);
-                    else  shader.SetInt(name, 0);
+                case bool b:
+                    shader.SetInt(name, b ? 1 : 0);   // în GLSL, bool se trimite ca int
                     break;
                 default:
                     if (Unsupported.Add(value.GetType()))
                     {
-                        ConsolePanel.PrintMessage($"UniformSet.Apply: tipul {value.GetType().Name} nu este tratat ({name}) – TODO 7.2");
+                        ConsolePanel.PrintMessage($"UniformSet.Apply: tipul {value.GetType().Name} nu este tratat ({name}) ");
                     }
                     break;
             }
@@ -82,6 +85,7 @@ public sealed class UniformSet
         Vector3 v => $"({v.X:0.##}, {v.Y:0.##}, {v.Z:0.##})",
         Color4 c => $"({c.R:0.##}, {c.G:0.##}, {c.B:0.##}, {c.A:0.##})",
         Matrix4 => "mat4",
+        Matrix3 => "mat3",
         _ => value.ToString() ?? "",
     };
 }

@@ -4,181 +4,204 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 namespace Egc;
 
 /// <summary>
-/// Scena laboratorului: cinci "exponate", fiecare desenat de alt fragment shader (fișierele din Shaders/):
-///   1. degradeul (gradient.frag)      – P2: uniforme vec3, float, int; culori noi cu Space (Tween);
-///   2. modelele repetitive (pattern.frag) – P3: dungi, tablă de șah, grilă (fract, floor, mod, step);
-///   3. discul cu unde (rings.frag)    – P4: distanța, smoothstep, animația cu uTime;
-///   4. sfera cu paletă (palette.frag) – P5: paleta cosinus; C = paleta următoare;
-///   5. cubul de marmură (noise.frag)  – P6*: zgomotul (facultativ).
-/// Toate folosesc același vertex shader (procedural.vert), care trimite mai departe coordonatele UV.
+/// Scena laboratorului: o lumină punctiformă care se rotește deasupra unui rând de "exponate".
+/// De la stânga la dreapta:
+///   1. două sfere identice, cu puține fețe: stânga Gouraud (lit.vert), dreapta Phong (phong.frag)
+///      – P3, P4; tasta T schimbă numărul de fețe;
+///   2. două cuburi: 24 de vârfuri, cu normala fiecărei fețe (corect) și 8 vârfuri comune, cu normale
+///      calculate (ComputeNormals: muchiile dispar) – P5;
+///   3. o "lentilă": sferă scalată neuniform; normalele ei cer matricea normalelor – P2;
+///   4. o suprafață ondulată, cu normalele calculate din triunghiuri – P5; tasta O = netedă / fațetată;
+///   5. un tor, pentru reglarea materialului (uKs, uShininess) și Blinn-Phong – P6*.
+/// Podeaua este un singur dreptunghi (4 vârfuri): la Gouraud nu poate arăta pata de lumină (P4).
+/// Tasta M alege programul: comparație (sfera din dreapta Phong, restul Gouraud), totul Gouraud, totul Phong.
 /// </summary>
 public sealed class LabScene : Scene
 {
-    private const string NewColors = "degrade: culori noi";
-    private const string NextPalette = "sferă: paleta următoare";
+    private const string NextShading = "umbrirea: comparație / Gouraud / Phong";
+    private const string NextTessellation = "sferele: numărul de fețe";
+    private const string ToggleFaceted = "suprafața ondulată: netedă / fațetată";
 
-    private Material _gradient = null!, _pattern = null!, _rings = null!, _palette = null!, _noise = null!;
+    private static readonly string[] ShadingNames = { "comparație", "Gouraud", "Phong" };
+    private static readonly (int Slices, int Stacks)[] Tessellations = { (8, 4), (16, 8), (32, 16), (64, 32) };
 
-    // P2 (b): tranziția lină între două perechi de culori (Tween pe Vector3 = culoare RGB).
-    private Tween _colorA = null!, _colorB = null!;
-    private readonly Random _random = new(7);
+    // Același material (aceleași valori), două programe: Gouraud și Phong.
+    private Material _gouraud = null!, _phong = null!;
+    private int _shading;
 
-    // P5: paletele cosinus (a, b, c, d), după Inigo Quilez; trecerea de la una la alta durează 1 s.
-    private static readonly (string Name, Vector3 A, Vector3 B, Vector3 C, Vector3 D)[] Palettes =
-    {
-        ("curcubeu",  new(0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(1.0f, 1.0f, 1.0f), new(0.00f, 0.33f, 0.67f)),
-        ("apus",      new(0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(1.0f, 1.0f, 0.5f), new(0.80f, 0.90f, 0.30f)),
-        ("ocean",     new(0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(1.0f, 0.7f, 0.4f), new(0.00f, 0.15f, 0.20f)),
-        ("foc",       new(0.5f, 0.3f, 0.1f), new(0.5f, 0.4f, 0.2f), new(1.0f, 1.0f, 1.0f), new(0.00f, 0.10f, 0.20f)),
-    };
-    private int _paletteIndex;
-    private readonly Tween[] _paletteTweens = new Tween[4];
-    private static readonly string[] PaletteUniforms = { "uA", "uB", "uC", "uD" };
+    private int _tessellation = 1;
+    private Mesh _sphereMesh = null!;
+    private SceneObject _sphereGouraud = null!, _spherePhong = null!;
+
+    private Mesh _waveSmooth = null!, _waveFaceted = null!;
+    private SceneObject _wave = null!;
+    private bool _faceted;
+
+    private SceneObject _lamp = null!;
 
     public override string Name => "laborator";
 
-    public override IEnumerable<string> ActionNames => new[] { NewColors, NextPalette };
+    public override IEnumerable<string> ActionNames => new[] { NextShading, NextTessellation, ToggleFaceted };
 
-    public override string Status => $"paleta: {Palettes[_paletteIndex].Name}";
+    public override string Status
+    {
+        get
+        {
+            var (slices, stacks) = Tessellations[_tessellation];
+            return $"umbrire: {ShadingNames[_shading]} | sfere {slices}×{stacks} | undă {(_faceted ? "fațetată" : "netedă")}";
+        }
+    }
 
     protected override void Load(Input input)
     {
-        CameraPosition = new Vector3(0.0f, 2.2f, 8.0f);
-        CameraTarget = new Vector3(0.0f, 1.75f, 0.0f);
+        CameraPosition = new Vector3(0.0f, 3.6f, 7.6f);
+        CameraTarget = new Vector3(0.0f, 1.45f, 0.0f);
 
-        input.Bind(NewColors, Keys.Space);
-        input.Bind(NextPalette, Keys.C);
+        input.Bind(NextShading, Keys.M);
+        input.Bind(NextTessellation, Keys.T);
+        input.Bind(ToggleFaceted, Keys.O);
 
-        Mesh grid = AddMesh(Shapes.Grid(10, 1.0f, new Color4(0.30f, 0.33f, 0.38f, 1.0f)));
-        Mesh quad = AddMesh(Shapes.Quad(2.0f, 2.0f));
-        Mesh sphere = AddMesh(Shapes.ShadedSphere(1.0f, 48, 24));
-        Mesh cube = AddMesh(Shapes.ShadedCube());
-        Mesh post = AddMesh(Shapes.ShadedCylinder(0.06f, 1.0f, 12));
+        // --- Materialul: aceleași valori pentru ambele programe --------------------------------
+        _gouraud = AddMaterial("material", "lit.vert", "gouraud.frag")
+            .Param("uKa", 0.0f, 1.0f, 0.15f)
+            .Param("uKd", 0.0f, 1.5f, 0.85f)
+            .Param("uKs", 0.0f, 1.5f, 0.6f)
+            .Param("uShininess", 1.0f, 256.0f, 32.0f);
+        _phong = AddMaterial("phong", "phong.vert", "phong.frag");
+        CopyMaterialValues();
 
-        AddObject("podea", grid);
+        // --- Formele ---------------------------------------------------------------------------
+        var (slices, stacks) = Tessellations[_tessellation];
+        _sphereMesh = AddMesh(Shapes.Sphere(0.6f, slices, stacks));
+        Mesh cube = AddMesh(Shapes.Cube());
+        Mesh sharedCube = AddMesh(Shapes.SharedCube());
+        Mesh lens = AddMesh(Shapes.Sphere(0.6f, 48, 24));
+        Mesh torus = AddMesh(Shapes.Torus(0.55f, 0.22f, 48, 24));
+        _waveSmooth = AddMesh(Shapes.HeightField(2.0f, 16, Wave));
+        _waveFaceted = AddMesh(Shapes.Faceted(_waveSmooth));
+        Mesh floor = AddMesh(Shapes.Quad(30.0f, 20.0f));
+        Mesh lamp = AddMesh(Shapes.Sphere(0.12f, 16, 8));
 
-        // --- Materialele: programul + valorile inițiale ale uniformelor --------------------------
-        // Param(...) = uniformă reglabilă cu săgețile: nume, minim, maxim, valoare inițială.
+        // --- Obiectele -------------------------------------------------------------------------
+        const float y = 1.0f;
 
-        // 1. Degradeul (P2).
-        _gradient = AddMaterial("degrade", "procedural.vert", "gradient.frag")
-            .Param("uAngle", 0.0f, 360.0f, 0.0f)
-            .Param("uSteps", 0, 12, 0);
-        var a0 = new Vector3(0.95f, 0.35f, 0.25f);
-        var b0 = new Vector3(0.20f, 0.45f, 0.95f);
-        _gradient.Uniforms.Set("uColorA", a0);
-        _gradient.Uniforms.Set("uColorB", b0);
-        _colorA = new Tween(a0, a0, 0.8f, Easing.EaseInOut);
-        _colorB = new Tween(b0, b0, 0.8f, Easing.EaseInOut);
+        SceneObject ground = AddObject("podea", floor, _gouraud);
+        ground.Transform.Rotation = new Vector3(-90, 0, 0);   // din planul XY în planul XZ, cu fața în sus
+        ground.Tint = new Color4(0.55f, 0.57f, 0.6f, 1.0f);
+        ground.ShowNormals = false;
 
-        // 2. Modelele repetitive (P3).
-        _pattern = AddMaterial("model", "procedural.vert", "pattern.frag")
-            .Param("uPattern", 0, 2, 0)
-            .Param("uScale", 1.0f, 20.0f, 6.0f)
-            .Param("uLineWidth", 0.01f, 0.5f, 0.08f);
-        _pattern.Uniforms.Set("uColorA", new Vector3(0.95f, 0.92f, 0.85f));
-        _pattern.Uniforms.Set("uColorB", new Vector3(0.15f, 0.17f, 0.22f));
+        var orange = new Color4(0.95f, 0.5f, 0.2f, 1.0f);
+        _sphereGouraud = AddObject("sferă Gouraud", _sphereMesh, _gouraud);
+        _sphereGouraud.Transform.Position = new Vector3(-5.0f, y, 0);
+        _sphereGouraud.Tint = orange;
+        _spherePhong = AddObject("sferă Phong", _sphereMesh, _phong);
+        _spherePhong.Transform.Position = new Vector3(-3.65f, y, 0);
+        _spherePhong.Tint = orange;
 
-        // 3. Discul cu unde (P4).
-        _rings = AddMaterial("inele", "procedural.vert", "rings.frag")
-            .Param("uRadius", 0.05f, 0.7f, 0.42f)
-            .Param("uSoftness", 0.001f, 0.2f, 0.01f)
-            .Param("uFrequency", 1.0f, 30.0f, 8.0f)
-            .Param("uSpeed", 0.0f, 10.0f, 2.0f);
-        _rings.Uniforms.Set("uCenter", new Vector2(0.5f, 0.5f));
-        _rings.Uniforms.Set("uColorInside", new Vector3(1.0f, 0.75f, 0.2f));
-        _rings.Uniforms.Set("uColorOutside", new Vector3(0.12f, 0.14f, 0.2f));
+        var blue = new Color4(0.3f, 0.5f, 0.95f, 1.0f);
+        SceneObject box = AddObject("cub (24 de vârfuri)", cube, _gouraud);
+        box.Transform.Position = new Vector3(-1.95f, y, 0);
+        box.Transform.Scale = new Vector3(0.9f);
+        box.Transform.Rotation = new Vector3(25, 35, 0);
+        box.Spin = new Vector3(0, 15, 0);
+        box.Tint = blue;
+        SceneObject sharedBox = AddObject("cub (8 vârfuri)", sharedCube, _gouraud);
+        sharedBox.Transform.Position = new Vector3(-0.55f, y, 0);
+        sharedBox.Transform.Scale = new Vector3(0.9f);
+        sharedBox.Transform.Rotation = new Vector3(25, 35, 0);
+        sharedBox.Spin = new Vector3(0, 15, 0);
+        sharedBox.Tint = blue;
 
-        // 4. Sfera cu paletă (P5).
-        _palette = AddMaterial("paletă", "procedural.vert", "palette.frag")
-            .Param("uRepeat", 0.2f, 4.0f, 1.0f)
-            .Param("uSpeed", 0.0f, 2.0f, 0.15f);
-        var p = Palettes[0];
-        Vector3[] initial = { p.A, p.B, p.C, p.D };
-        for (int i = 0; i < 4; i++)
-        {
-            _paletteTweens[i] = new Tween(initial[i], initial[i], 1.0f, Easing.EaseInOut);
-            _palette.Uniforms.Set(PaletteUniforms[i], initial[i]);
-        }
+        SceneObject lentil = AddObject("lentilă", lens, _gouraud);
+        lentil.Transform.Position = new Vector3(1.2f, y, 0);
+        lentil.Transform.Scale = new Vector3(1.5f, 0.4f, 1.5f);   // scalare NEUNIFORMĂ (P2)
+        lentil.Transform.Rotation = new Vector3(20, 0, 0);
+        lentil.Tint = new Color4(0.45f, 0.8f, 0.4f, 1.0f);
 
-        // 5. Cubul de marmură (P6*).
-        _noise = AddMaterial("zgomot", "procedural.vert", "noise.frag")
-            .Param("uScale", 1.0f, 16.0f, 4.0f)
-            .Param("uTurbulence", 0.0f, 10.0f, 4.0f);
-        _noise.Uniforms.Set("uColorA", new Vector3(0.93f, 0.91f, 0.86f));
-        _noise.Uniforms.Set("uColorB", new Vector3(0.25f, 0.28f, 0.35f));
+        _wave = AddObject("suprafață ondulată", _waveSmooth, _gouraud);
+        _wave.Transform.Position = new Vector3(3.15f, y, 0);
+        _wave.Transform.Rotation = new Vector3(30, 0, 0);
+        _wave.Tint = new Color4(0.25f, 0.75f, 0.8f, 1.0f);
 
-        // --- Obiectele: cinci exponate pe un rând, fiecare pe un stâlp -----------------------------
-        float[] xs = { -4.8f, -2.4f, 0.0f, 2.4f, 4.8f };
-        const float centerY = 2.0f;
+        SceneObject ring = AddObject("tor", torus, _gouraud);
+        ring.Transform.Position = new Vector3(5.0f, y, 0);
+        ring.Transform.Rotation = new Vector3(60, 0, 0);
+        ring.Spin = new Vector3(0, 25, 0);
+        ring.Tint = new Color4(0.85f, 0.25f, 0.4f, 1.0f);
 
-        AddObject("degrade", quad, _gradient).Transform.Position = new Vector3(xs[0], centerY, 0);
-        AddObject("model", quad, _pattern).Transform.Position = new Vector3(xs[1], centerY, 0);
-        AddObject("inele", quad, _rings).Transform.Position = new Vector3(xs[2], centerY, 0);
+        // Lumina se vede ca o sferă mică, desenată fără iluminare, în culoarea luminii.
+        _lamp = AddObject("lumina", lamp);
+        _lamp.ShowNormals = false;
 
-        SceneObject ball = AddObject("sferă", sphere, _palette);
-        ball.Transform.Position = new Vector3(xs[3], centerY, 0);
-        ball.Spin = new Vector3(0, 15, 0);
-
-        SceneObject box = AddObject("cub", cube, _noise);
-        box.Transform.Position = new Vector3(xs[4], centerY, 0);
-        box.Transform.Scale = new Vector3(1.3f);
-        box.Transform.Rotation = new Vector3(20, 30, 0);
-        box.Spin = new Vector3(0, 20, 0);
-
-        foreach (float x in xs)
-        {
-            SceneObject stand = AddObject("stâlp", post);
-            stand.Transform.Position = new Vector3(x, 0.5f, -0.3f);
-            stand.Tint = new Color4(0.55f, 0.57f, 0.62f, 1.0f);
-        }
+        ApplyShading();
     }
+
+    /// <summary>Suprafața ondulată: înălțimea y în funcție de (x, z).</summary>
+    private static float Wave(float x, float z) =>
+        0.18f * MathF.Sin(3.0f * x) * MathF.Cos(2.5f * z) + 0.08f * MathF.Sin(4.0f * z + 1.0f);
 
     public override void Update(float dt, Input input)
     {
         base.Update(dt, input);
 
-        // P2 (b): Space alege două culori noi; tween-urile pleacă din culorile curente spre ele.
-        if (input.WasPressed(NewColors))
+        if (input.WasPressed(NextShading))
         {
-            _colorA.GoTo(RandomColor(), 0.8f);
-            _colorB.GoTo(RandomColor(), 0.8f);
+            _shading = (_shading + 1) % ShadingNames.Length;
+            ApplyShading();
+            ConsolePanel.PrintMessage($"umbrire: {ShadingNames[_shading]}");
         }
-        _colorA.Update(dt);
-        _colorB.Update(dt);
-        // TODO 7.3 (b): la fiecare cadru, copiați valorile tween-urilor (_colorA.Value, _colorB.Value)
-        //              în uniformele uColorA și uColorB ale materialului _gradient
-        //              (după modelul paletei de mai jos).
-        _gradient.Uniforms.Set("uColorA", _colorA.Value);
-        _gradient.Uniforms.Set("uColorB", _colorB.Value);
-        
 
-        // P5: C trece la paleta următoare; cele patru uniforme vec3 se schimbă lin.
-        if (input.WasPressed(NextPalette))
+        if (input.WasPressed(NextTessellation))
         {
-            _paletteIndex = (_paletteIndex + 1) % Palettes.Length;
-            var p = Palettes[_paletteIndex];
-            Vector3[] target = { p.A, p.B, p.C, p.D };
-            for (int i = 0; i < 4; i++) _paletteTweens[i].GoTo(target[i], 1.0f);
-            ConsolePanel.PrintMessage($"paleta: {p.Name}");
+            _tessellation = (_tessellation + 1) % Tessellations.Length;
+            var (slices, stacks) = Tessellations[_tessellation];
+            _sphereMesh = ReplaceMesh(_sphereMesh, Shapes.Sphere(0.6f, slices, stacks));
+            ConsolePanel.PrintMessage($"sferele: {slices} × {stacks} ({_sphereMesh.VertexCount} vârfuri, {_sphereMesh.TriangleCount} triunghiuri)");
         }
-        for (int i = 0; i < 4; i++)
+
+        if (input.WasPressed(ToggleFaceted))
         {
-            _paletteTweens[i].Update(dt);
-            _palette.Uniforms.Set(PaletteUniforms[i], _paletteTweens[i].Value);
+            _faceted = !_faceted;
+            _wave.Mesh = _faceted ? _waveFaceted : _waveSmooth;
+            ConsolePanel.PrintMessage($"suprafața ondulată: {(_faceted ? $"fațetată ({_waveFaceted.VertexCount} vârfuri)" : $"netedă ({_waveSmooth.VertexCount} vârfuri)")}");
+        }
+
+        _lamp.Transform.Position = Light.Position;
+        _lamp.Tint = new Color4(Light.Color.X, Light.Color.Y, Light.Color.Z, 1.0f);
+        CopyMaterialValues();
+    }
+
+    /// <summary>Parametrii se reglează pe materialul Gouraud; programul Phong primește aceleași valori.</summary>
+    private void CopyMaterialValues()
+    {
+        foreach (string name in new[] { "uKa", "uKd", "uKs", "uShininess" })
+        {
+            _phong.Uniforms.Set(name, _gouraud.Uniforms.Get<float>(name));
         }
     }
 
-    /// <summary>O culoare vie, aleatoare: nuanță oarecare, saturație și luminozitate mari.</summary>
-    private Vector3 RandomColor()
+    /// <summary>Tasta M: alege programul fiecărui obiect luminat.</summary>
+    private void ApplyShading()
     {
-        Color4 c = ColorUtil.FromHsv(_random.NextSingle(), 0.55f + 0.4f * _random.NextSingle(), 0.95f);
-        return new Vector3(c.R, c.G, c.B);
+        foreach (SceneObject obj in Objects)
+        {
+            if (obj.Material != _gouraud && obj.Material != _phong) continue;
+            bool phong = _shading switch
+            {
+                0 => obj == _spherePhong,   // comparație: doar sfera din dreapta
+                1 => false,
+                _ => true,
+            };
+            obj.Material = phong ? _phong : _gouraud;
+        }
     }
 
     public override IEnumerable<string> Describe()
     {
         foreach (string line in base.Describe()) yield return line;
-        yield return $"Paleta sferei  : {Palettes[_paletteIndex].Name}";
+        var (slices, stacks) = Tessellations[_tessellation];
+        yield return $"Umbrire        : {ShadingNames[_shading]}";
+        yield return $"Sferele        : {slices} × {stacks}, {_sphereMesh.VertexCount} vârfuri";
+        yield return $"Suprafața      : {(_faceted ? "fațetată" : "netedă")}, {(_faceted ? _waveFaceted : _waveSmooth).VertexCount} vârfuri";
     }
 }
